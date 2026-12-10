@@ -1,0 +1,88 @@
+<!doctype html>
+<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><meta name="robots" content="noindex">
+<title>Portfolio diagnostics</title>
+<style>body{font:14px/1.5 system-ui,sans-serif;margin:24px;max-width:980px}h1{font-size:20px}h2{font-size:15px;margin:22px 0 6px}
+table{border-collapse:collapse;width:100%}td,th{border-bottom:1px solid #ddd;padding:4px 8px;text-align:left;vertical-align:top;word-break:break-all}
+.ok{color:#0a7a2f;font-weight:600}.bad{color:#b00020;font-weight:600}.warn{color:#9a6700;font-weight:600}pre{background:#f4f4f4;padding:10px;overflow:auto}</style></head>
+<body><h1>Portfolio diagnostics</h1>
+<p>Read-only check of the published site at this address. It changes nothing. Send me a screenshot of the whole page, especially section 5.</p>
+<div id="out">Running…</div>
+<script>
+(function () {
+  var out = document.getElementById("out"), errors = [], html = [];
+  window.addEventListener("error", function (e) { errors.push((e.filename || "").split("/").pop() + ":" + e.lineno + " " + e.message); });
+  function row(cells) { return "<tr>" + cells.map(function (c) { return "<td>" + c + "</td>"; }).join("") + "</tr>"; }
+  function esc(s) { return String(s).replace(/[&<>]/g, function (c) { return { "&": "&amp;", "<": "&lt;", ">": "&gt;" }[c]; }); }
+  function status(url) {
+    return fetch(url, { cache: "no-store" }).then(function (r) { return r.blob().then(function (b) { return { ok: r.ok, code: r.status, type: r.headers.get("content-type") || "", size: b.size }; }); }, function (e) { return { ok: false, code: "network error", type: "", size: 0 }; });
+  }
+  function decodes(url) { return new Promise(function (res) { var i = new Image(); i.onload = function () { res(i.naturalWidth + "×" + i.naturalHeight); }; i.onerror = function () { res(""); }; i.src = url; }); }
+  function load(src) { return new Promise(function (res) { var s = document.createElement("script"); s.src = src + "?diag=" + Date.now(); s.onload = function () { res(true); }; s.onerror = function () { res(false); }; document.head.appendChild(s); }); }
+  function cell(ok, text) { return '<span class="' + (ok ? "ok" : "bad") + '">' + esc(text) + "</span>"; }
+
+  html.push("<h2>Address</h2><pre>" + esc(location.href) + "\nbase folder: " + esc(new URL(".", location.href).href) + "</pre>");
+  var files = ["index.html", "js/data.js", "js/content-override.js", "js/store.js", "js/app.js", "js/editor.js", "css/styles.css", "css/chapters.css"];
+  Promise.all(files.map(status)).then(function (st) {
+    html.push("<h2>1. Site files</h2><table><tr><th>file</th><th>result</th><th>type</th><th>bytes</th></tr>" + files.map(function (f, i) { return row([esc(f), cell(st[i].ok, st[i].code), esc(st[i].type), st[i].size]); }).join("") + "</table>");
+    return load("js/data.js");
+  }).then(function () { return load("js/content-override.js"); }).then(function (ok) {
+    var CO = window.CONTENT_OVERRIDE, keys = CO && typeof CO === "object" ? Object.keys(CO) : [];
+    html.push("<h2>2. Published content (js/content-override.js)</h2><pre>loaded: " + ok + "\nCONTENT_OVERRIDE defined: " + (typeof CO) + "\nkeys: " + esc(keys.join(", ") || "(none — the file is empty or not the exported one)") + "</pre>");
+    var paths = [];
+    function add(label, p) { if (p && typeof p === "string") paths.push([label, p]); }
+    var P = Object.assign({}, window.PHOTOS, CO && CO.PHOTOS), L = Object.assign({}, window.LOGOS, CO && CO.LOGOS), pr = (CO && CO.PROJECTS) || window.PROJECTS || [];
+    Object.keys(P).forEach(function (k) { add("photo " + k, P[k] && P[k].src); });
+    Object.keys(L).forEach(function (k) { add("logo " + k, L[k] && L[k].file); });
+    pr.forEach(function (p) { ((p && p.gallery) || []).forEach(function (g, i) { add("gallery " + (p.id || "") + " #" + (i + 1), g.src); }); if (p && p.featured) add("featured " + (p.id || ""), p.featured.src); });
+    add("cv", CO && CO.SITE && CO.SITE.cvFile);
+    var bad = paths.filter(function (x) { return /^(blob:|idb:|data:)/.test(x[1]) || /^(https?:|\/)/.test(x[1]) && x[1].indexOf(location.host + new URL(".", location.href).pathname) < 0 && /^\//.test(x[1]); });
+    return Promise.all(paths.map(function (x) { var u = new URL(x[1], location.href).href; return Promise.all([status(u), /\.(pdf|docx)(\?|$)/i.test(x[1]) ? Promise.resolve("") : decodes(u)]).then(function (r) { return [x[0], x[1], u, r[0], r[1]]; }); })).then(function (rs) {
+      html.push("<h2>3. Every picture the site uses</h2><table><tr><th>what</th><th>path in content</th><th>HTTP</th><th>type / bytes</th><th>decodes</th></tr>" + rs.map(function (r) {
+        var warn = /^(blob:|idb:|data:|\/)/.test(r[1]) ? ' <span class="bad">← not a relative file path</span>' : "";
+        return row([esc(r[0]), esc(r[1]) + warn, cell(r[3].ok, r[3].code), esc(r[3].type) + " / " + r[3].size, r[4] ? cell(true, r[4]) : cell(false, "no")]);
+      }).join("") + "</table>" + (rs.filter(function (r) { return !r[3].ok; }).length ? '<p class="bad">' + rs.filter(function (r) { return !r[3].ok; }).length + " file(s) not found at the address above — path or capital letters differ from the repository, or the file is not in the repository.</p>" : '<p class="ok">All referenced files are reachable.</p>'));
+    });
+  }).then(function () {
+    // 5. run the real site in a hidden frame and inspect what it actually draws
+    var routes = ["", "istanbul", "lille", "paris", "cv"], res = [];
+    function inspect(route) {
+      return new Promise(function (done) {
+        var f = document.createElement("iframe"); f.style.cssText = "position:fixed;left:0;top:0;width:1280px;height:900px;border:0;opacity:.01;pointer-events:none;z-index:-1"; f.src = "index.html#/" + route; document.body.appendChild(f);
+        f.onload = function () {
+          setTimeout(function () {
+            var w = f.contentWindow, d = f.contentDocument, r = { route: route || "home", ready: !!(w && w.SK), imgs: [], hiddenPhotos: 0, photos: 0, note: "" };
+            try {
+              w.scrollTo(0, 0); var step = 0;
+              (function scroll() { if (step++ < 14) { w.scrollBy(0, 700); setTimeout(scroll, 120); } else finish(); })();
+            } catch (e) { r.note = "frame error: " + e.message; finish(); }
+            function finish() {
+              try {
+                r.photos = d.querySelectorAll(".photo").length; r.hiddenPhotos = d.querySelectorAll(".photo[hidden]").length;
+                r.monograms = d.querySelectorAll(".logo__ph").length;
+                r.imgs = [].slice.call(d.querySelectorAll(".photo img, .logo img, .cv-hero__photo img")).map(function (i) {
+                  var b = i.getBoundingClientRect(), why = "", n = i;
+                  while (n && n.nodeType === 1) { var c = w.getComputedStyle(n); if (c.display === "none") { why = "display:none on <" + n.tagName.toLowerCase() + " class=" + n.className + ">"; break; } if (c.visibility === "hidden") { why = "visibility:hidden"; break; } if (+c.opacity === 0) { why = "opacity:0 on <" + n.tagName.toLowerCase() + " class=" + n.className + ">"; break; } n = n.parentElement; }
+                  return { src: i.getAttribute("src"), loaded: i.complete && i.naturalWidth > 0, size: Math.round(b.width) + "x" + Math.round(b.height), why: why };
+                });
+                r.sample = w.PHOTOS && w.PHOTOS["istanbul-hero"] ? JSON.stringify(w.PHOTOS["istanbul-hero"]).slice(0, 200) : "";
+              } catch (e) { r.note = "inspect error: " + e.message; }
+              f.remove(); done(r);
+            }
+          }, 2500);
+        };
+      });
+    }
+    return routes.reduce(function (p, r) { return p.then(function () { return inspect(r).then(function (x) { res.push(x); }); }); }, Promise.resolve()).then(function () {
+      html.push("<h2>5. What the real pages draw (run in this browser)</h2>" + res.map(function (r) {
+        var bad = r.imgs.filter(function (i) { return !i.loaded || i.why || i.size.indexOf("0x") === 0 || /x0$/.test(i.size); });
+        return "<h3>" + esc(r.route) + ": site started = " + cell(r.ready, r.ready) + ", photo frames " + r.photos + " (hidden " + r.hiddenPhotos + "), logo monograms shown " + (r.monograms || 0) + ", pictures " + r.imgs.length + ", problems " + bad.length + "</h3>" + (r.note ? "<pre class=bad>" + esc(r.note) + "</pre>" : "") +
+          (r.imgs.length ? "<table><tr><th>src</th><th>loaded</th><th>size</th><th>hidden by</th></tr>" + r.imgs.map(function (i) { return row([esc(i.src), cell(i.loaded, i.loaded), esc(i.size), i.why ? cell(false, i.why) : ""]); }).join("") + "</table>" : "") + (r.sample ? "<pre>istanbul-hero data: " + esc(r.sample) + "</pre>" : "");
+      }).join(""));
+    });
+  }).then(function () {
+    var s = {}; try { s.ls = !!localStorage.getItem("sk.portfolio.v1"); } catch (e) { s.ls = "blocked"; }
+    html.push("<h2>4. This browser</h2><pre>saved draft in this browser: " + s.ls + "\nIndexedDB available: " + !!window.indexedDB + "\nscript errors: " + (errors.length ? esc(errors.join("\n")) : "none") + "</pre>");
+    out.innerHTML = html.join("");
+  }).catch(function (e) { out.innerHTML = html.join("") + "<pre class=bad>Diagnostics stopped: " + esc(e && e.message || e) + "</pre>"; });
+})();
+</script></body></html>
