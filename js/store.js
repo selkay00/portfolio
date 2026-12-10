@@ -70,7 +70,7 @@
     keyToUrl[key] = url; urlToKey[url] = key; blobs[key] = blob; return url;
   }
   function clonePlain(v) { return JSON.parse(JSON.stringify(v)); }
-  function isImgData(s) { return typeof s === "string" && /^data:image\//.test(s); }
+  function isImgData(s) { return typeof s === "string" && /^data:(image\/|application\/(pdf|vnd\.openxmlformats))/.test(s); }
 
   /* ---------- startup: migrate old Base64 images, resolve references, apply content ---------- */
   function prepare() {
@@ -247,6 +247,12 @@ var DOCX = "application/vnd.openxmlformats-officedocument.wordprocessingml.docum
   function blobBytes(b) { return new Promise(function (res, rej) { var r = new FileReader(); r.onload = function () { res(new Uint8Array(r.result)); }; r.onerror = function () { rej(r.error); }; r.readAsArrayBuffer(b); }); }
   function blobBase64(b) { return new Promise(function (res, rej) { var r = new FileReader(); r.onload = function () { res(String(r.result).split(",")[1] || ""); }; r.onerror = function () { rej(r.error); }; r.readAsDataURL(b); }); }
 
+  function toDataUrls(obj) {                         // backup: stored files → self-contained data URLs (file export only, never localStorage)
+    var jobs = [];
+    var copy = walk(obj, function (s) { var k = urlToKey[s]; if (!k) return s; var tok = "\u0000" + jobs.length + "\u0000"; jobs.push(blobBase64(blobs[k]).then(function (b64) { return "data:" + (blobs[k].type || "application/octet-stream") + ";base64," + b64; })); return tok; });
+    return Promise.all(jobs).then(function (urls) { return walk(copy, function (s) { return /^\u0000\d+\u0000$/.test(s) ? urls[+s.slice(1, -1)] : s; }); });
+  }
+  function count() { return allKeys().then(function (k) { return k.length; }, function () { return -1; }); }
   function usage() {
     if (!(navigator.storage && navigator.storage.estimate)) return Promise.resolve(null);
     return navigator.storage.estimate().then(function (e) { return e; }, function () { return null; });
@@ -254,7 +260,7 @@ var DOCX = "application/vnd.openxmlformats-officedocument.wordprocessingml.docum
 
   window.SKStore = {
     KEY: KEY, prepare: prepare, addDocument: addDocument, addImage: addImage, compress: compress, toRefs: toRefs, toPublished: toPublished, gc: gc, adopt: adopt,
-    zip: zip, blobBytes: blobBytes, blobBase64: blobBase64, usage: usage, friendly: friendly,
+    toDataUrls: toDataUrls, count: count, zip: zip, blobBytes: blobBytes, blobBase64: blobBase64, usage: usage, friendly: friendly,
     keyOf: function (url) { return urlToKey[url] || ""; },
     blobOf: function (url) { var k = urlToKey[url]; return k ? blobs[k] : null; },
     missing: missing,

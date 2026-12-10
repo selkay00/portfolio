@@ -402,6 +402,56 @@ SKStore.prepare().then(function () {
     box.appendChild(h("p", { class: "ed-small" }, "No GitHub? Use the package button: unzip it into your website folder (FTP or your host's file manager) and overwrite the files. Your token is only sent to api.github.com and is never included in exports."));
     return box;
   }
+  /* ---------- backup / restore / image check ---------- */
+  function imageRefs() {   // every picture the site uses, with a readable label
+    var out = [];
+    Object.keys(work.PHOTOS || {}).forEach(function (k) { if (work.PHOTOS[k].src) out.push([k.replace(/-/g, " ") + " (photo)", work.PHOTOS[k].src]); });
+    Object.keys(work.LOGOS || {}).forEach(function (k) { if (work.LOGOS[k].file) out.push([(work.LOGOS[k].name || k) + " (logo)", work.LOGOS[k].file]); });
+    (work.PROJECTS || []).forEach(function (p) {
+      (p.gallery || []).forEach(function (g) { if (g.src) out.push([(p.title || p.id) + " gallery: " + (g.caption || "image"), g.src]); });
+      if (p.featured && p.featured.src) out.push([(p.title || p.id) + " featured image", p.featured.src]);
+    });
+    return out;
+  }
+  function backupPanel() {
+    var box = h("div", { class: "ed-publish" }), out = h("div", { class: "ed-small", role: "status" });
+    box.appendChild(h("h3", {}, "Backup, restore and check"));
+    box.appendChild(h("p", {}, "Your edits and photographs live in this browser, for this exact web address only. A copy of the site opened from another folder, address or browser starts empty. Use a backup to move everything between addresses (for example from your computer to your GitHub Pages address)."));
+    var info = h("p", { class: "ed-small" }, "Checking this browser's storage…"); box.appendChild(info);
+    SKStore.count().then(function (n) { info.textContent = n < 0 ? "Image storage is not available in this browser window (private mode?)." : "Stored in this browser at this address: " + n + " uploaded file(s)" + (SKStore.missing.length ? "; " + SKStore.missing.length + " reference(s) point to files that are no longer in the browser." : "."); });
+    var exp = h("button", { class: "ed-btn ed-btn--primary", type: "button" }, "Download full backup");
+    exp.addEventListener("click", function () {
+      exp.disabled = true;
+      SKStore.toDataUrls(work).then(function (c) { download(new Blob([JSON.stringify({ format: "sk-backup-1", created: new Date().toISOString(), content: c })], { type: "application/json" }), "portfolio-backup.json"); notify("Backup downloaded (content, photographs, logos and CV).", "ok"); })
+        .catch(function (e) { notify("Backup failed — " + (e && e.message ? e.message : e), "error"); }).then(function () { exp.disabled = false; });
+    });
+    var imp = h("input", { type: "file", accept: ".json,application/json", "aria-label": "Restore a backup" });
+    imp.addEventListener("change", function () {
+      var f = imp.files[0]; if (!f) return; var fr = new FileReader();
+      fr.onload = function () {
+        var o; try { o = JSON.parse(fr.result); if (o.format !== "sk-backup-1" || !o.content) throw 0; } catch (e) { notify("This is not a portfolio backup file.", "error"); return; }
+        SKStore.adopt(o.content).then(function () {
+          EDITABLE.forEach(function (k) { if (o.content[k] !== undefined) work[k] = o.content[k]; });
+          notify("Backup loaded. Review it, then click Save.", "ok"); render();
+        }, function (e) { notify("Restore failed — " + (e && e.message ? e.message : e), "error"); });
+      };
+      fr.readAsText(f); imp.value = "";
+    });
+    var chk = h("button", { class: "ed-btn", type: "button" }, "Check all pictures");
+    chk.addEventListener("click", function () {
+      var refs = imageRefs(), bad = [], n = 0; out.textContent = "Checking " + refs.length + " picture(s)…";
+      if (!refs.length) { out.textContent = "No pictures are set yet."; return; }
+      refs.forEach(function (r) {
+        var i = new Image(); i.onload = i.onerror = function (ev) {
+          if (ev.type === "error") bad.push(r);
+          if (++n === refs.length) out.replaceChildren.apply(out, [h("p", {}, bad.length ? "Missing or unreadable (" + bad.length + " of " + refs.length + "):" : "All " + refs.length + " pictures load correctly.")].concat(bad.length ? [h("ul", {}, bad.map(function (b) { return h("li", {}, b[0] + " — " + (/^blob:/.test(b[1]) ? "stored file not found in this browser" : b[1])); }))] : []));
+        };
+        i.src = r[1];
+      });
+    });
+    box.appendChild(h("div", { class: "ed-row" }, [exp, chk])); box.appendChild(h("div", { class: "ed-field" }, [h("label", {}, "Restore from a backup file"), imp])); box.appendChild(out);
+    return box;
+  }
   function dataPanel() {
     var d = h("div", {});
     d.appendChild(h("h3", {}, "How saving works"));
@@ -423,6 +473,7 @@ SKStore.prepare().then(function () {
     var lock = h("button", { class: "ed-btn", type: "button" }, "Lock Edit Mode"); lock.addEventListener("click", function () { try { sessionStorage.removeItem("sk.owner"); } catch (e) {} location.reload(); });
     var pw = h("button", { class: "ed-btn", type: "button" }, "Change passcode");
     pw.addEventListener("click", function () { if (confirm("Remove the current passcode? You will be asked to create a new one next time.")) { localStorage.removeItem(PASS_KEY); try { sessionStorage.removeItem("sk.owner"); } catch (e) {} location.reload(); } });
+    d.appendChild(backupPanel());
     d.appendChild(h("div", { class: "ed-row" }, [exp])); d.appendChild(h("h3", {}, "Import")); d.appendChild(imp);
     d.appendChild(h("h3", {}, "Other")); d.appendChild(h("div", { class: "ed-row" }, [reset, pw, lock]));
     var info = h("p", { class: "ed-small" }, "Text draft: " + size() + " KB. Photographs are stored separately and are not limited by the 5 MB text quota.");
